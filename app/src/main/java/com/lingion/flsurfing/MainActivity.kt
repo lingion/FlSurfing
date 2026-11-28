@@ -301,6 +301,7 @@ fun FlSurfingApp() {
                         MainTab.AppFilter -> AppFilterScreen(
                             apps = allApps,
                             selectedUserPkgs = selectedUserPkgs,
+                            dualEntries = boxConfigState.bypassedSystemOrDualEntries,
                             proxyMode = boxConfigState.proxyMode,
                             bypassTotal = boxConfigState.bypassCountTotal,
                             isBusy = isBusy,
@@ -321,14 +322,14 @@ fun FlSurfingApp() {
                             onSave = { newMode ->
                                 scope.launch {
                                     isBusy = true
-                                    val (ok, msg) = SurfingBackend.saveAppFilter(
-                                        boxConfigState,
+                                    val (ok, total) = SurfingBackend.saveAppFilter(
                                         selectedUserPkgs,
+                                        boxConfigState.bypassedSystemOrDualEntries,
                                         newMode
                                     )
                                     refreshApps()
                                     isBusy = false
-                                    snackbarHostState.showSnackbar(msg)
+                                    snackbarHostState.showSnackbar(if (ok) "已保存 $total 条绕过规则并刷新 iptables" else "保存失败")
                                 }
                             }
                         )
@@ -386,14 +387,14 @@ fun FlSurfingApp() {
                             onSaveNetwork = { pm, cell, wifi, ssidFilter, wifiMode, bl, wl ->
                                 scope.launch {
                                     isBusy = true
-                                    val (_, msg) = SurfingBackend.saveNetworkSettings(
+                                    val ok = SurfingBackend.saveNetworkSettings(
                                         pm, cell, wifi, ssidFilter, wifiMode, bl, wl
                                     )
                                     delay(1000)
                                     refreshCore()
                                     refreshApps()
                                     isBusy = false
-                                    snackbarHostState.showSnackbar(msg)
+                                    snackbarHostState.showSnackbar(if (ok) "网络设置已保存并重启服务" else "网络设置保存失败")
                                 }
                             }
                         )
@@ -974,6 +975,7 @@ fun ProxiesScreen(
 fun AppFilterScreen(
     apps: List<AppFilterEntry>,
     selectedUserPkgs: Set<String>,
+    dualEntries: List<String>,
     proxyMode: String,
     bypassTotal: Int,
     isBusy: Boolean,
@@ -1083,7 +1085,7 @@ fun AppFilterScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(entry.label, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                if (entry.hasDualApp) {
+                                if (dualEntries.any { it == "999:${entry.packageName}" }) {
                                     Surface(shape = SleepyShapes.extraSmall, color = MaterialTheme.colorScheme.tertiaryContainer) {
                                         Text(
                                             "999分身",
