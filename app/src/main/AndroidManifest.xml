@@ -5,6 +5,8 @@
 
     <application
         android:allowBackup="true"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:label="FlSurfing"
         android:supportsRtl="true"
         android:usesCleartextTraffic="true"
@@ -22,7 +24,7 @@
         <service
             android:name=".SurfingTileService"
             android:exported="true"
-            android:icon="@android:drawable/ic_menu_compass"
+            android:icon="@drawable/ic_tile"
             android:label="FlSurfing"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter>

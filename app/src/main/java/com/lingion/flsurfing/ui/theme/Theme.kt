@@ -128,6 +128,7 @@ object SleepyTheme {
     }
 
     val fieldShape: CornerBasedShape get() = SleepyShapes.medium
+    val shapes: Shapes get() = SleepyShapes
 
     object Buttons {
         val regularHeight = 48.dp
