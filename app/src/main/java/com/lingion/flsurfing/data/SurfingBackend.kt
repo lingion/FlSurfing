@@ -222,14 +222,7 @@ object SurfingBackend {
             val encGroup = URLEncoder.encode(group, "UTF-8").replace("+", "%20")
             val encUrl = URLEncoder.encode(TEST_URL, "UTF-8")
             val res = httpGet("$API_BASE/group/$encGroup/delay?timeout=5000&url=$encUrl", readTimeoutMs = 8000)
-            val obj = JSONObject(res)
-            buildMap {
-                val keys = obj.keys()
-                while (keys.hasNext()) {
-                    val k = keys.next()
-                    put(k, obj.optInt(k, -1))
-                }
-            }
+            parseGroupDelay(res)
         }.getOrDefault(emptyMap())
     }
 

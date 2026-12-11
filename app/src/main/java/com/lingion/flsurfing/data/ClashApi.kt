@@ -123,3 +123,19 @@ fun parseDelay(raw: String): Int? {
     val d = JSONObject(raw).optInt("delay", -1)
     return d.takeIf { it > 0 }
 }
+
+/**
+ * 组测速响应为 {节点名: 延迟} 映射, 超时节点值为 0 或缺失。
+ * 只保留正延迟, 供"可用节点数"统计; 错误体({"message":...})自然得到空映射。
+ */
+fun parseGroupDelay(raw: String): Map<String, Int> {
+    val obj = JSONObject(raw)
+    return buildMap {
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            val v = obj.optInt(k, -1)
+            if (v > 0) put(k, v)
+        }
+    }
+}
