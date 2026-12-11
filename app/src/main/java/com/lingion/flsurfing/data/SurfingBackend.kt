@@ -408,7 +408,11 @@ object SurfingBackend {
     }
 
     suspend fun loadConfigOverrides(): ConfigOverrideState = withContext(Dispatchers.IO) {
-        val (_, head) = runRoot("head -n 120 $CONFIG_YAML; grep -m1 'interval:' $CONFIG_YAML")
+        // 旧实现 head -n 120 截断: 订阅配置节点列表在前时 dns/enhanced-mode 常在 120 行之后,
+        // 会误读成默认值; 改为全文 targeted grep, 各取首个匹配
+        val (_, head) = runRoot(
+            "grep -m1 'enhanced-mode:' $CONFIG_YAML; grep -m1 '^ipv6:' $CONFIG_YAML; grep -m1 'interval:' $CONFIG_YAML"
+        )
         val enhanced = Regex("""enhanced-mode:\s*(\S+)""").find(head)?.groupValues?.get(1) ?: "fake-ip"
         val ipv6 = Regex("""^ipv6:\s*(true|false)""", RegexOption.MULTILINE).find(head)?.groupValues?.get(1) == "true"
         val interval = Regex("""interval:\s*(\d+)""").find(head)?.groupValues?.get(1)?.toIntOrNull() ?: 60
