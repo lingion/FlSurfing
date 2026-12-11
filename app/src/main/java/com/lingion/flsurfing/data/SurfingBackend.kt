@@ -212,8 +212,8 @@ object SurfingBackend {
         runCatching {
             val encName = URLEncoder.encode(name, "UTF-8").replace("+", "%20")
             val encUrl = URLEncoder.encode(TEST_URL, "UTF-8")
-            val res = httpGet("$API_BASE/proxies/$encName/delay?timeout=5000&url=$encUrl")
-            JSONObject(res).optInt("delay", -1)
+            val res = httpGet("$API_BASE/proxies/$encName/delay?timeout=5000&url=$encUrl", readTimeoutMs = 8000)
+            parseDelay(res)
         }.getOrNull()
     }
 
@@ -483,7 +483,11 @@ object SurfingBackend {
             readTimeout = readTimeoutMs
         }
         try {
-            return conn.inputStream.bufferedReader().readText()
+            // 4xx/5xx 时 inputStream 会抛 IOException, 错误体在 errorStream
+            // (如测速超时的 {"message":"Timeout"}), 需要读出来交给解析层
+            val stream = if (conn.responseCode in 200..299) conn.inputStream
+            else conn.errorStream ?: conn.inputStream
+            return stream.bufferedReader().readText()
         } finally {
             conn.disconnect()
         }

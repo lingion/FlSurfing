@@ -114,3 +114,12 @@ fun parseRules(raw: String): List<RuleItem> {
         }
     }
 }
+
+/**
+ * 单节点测速响应: 成功为 {"delay": N}; 超时/不可用为 {"message": "Timeout"} 等错误体。
+ * 无正延迟一律返回 null(不可用), 避免把 -1 当成毫秒数显示。
+ */
+fun parseDelay(raw: String): Int? {
+    val d = JSONObject(raw).optInt("delay", -1)
+    return d.takeIf { it > 0 }
+}
