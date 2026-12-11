@@ -17,6 +17,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -990,13 +991,14 @@ fun AppFilterScreen(
     var mode by remember(proxyMode) { mutableStateOf(proxyMode) }
     val extraBottom = LocalNavExtraBottomPadding.current
 
-    val filtered = remember(apps, search, showSystem, selectedUserPkgs) {
+    // 勾选状态不进过滤/排序键: 旧实现每次拨动开关都按选中态重排整个列表,
+    // 条目在手指下跳走极易误触; 选中态只影响行内高亮, 顺序保持稳定
+    val filtered = remember(apps, search, showSystem) {
         apps.filter { entry ->
             (showSystem || !entry.isSystem) &&
                 (search.isBlank() || entry.label.contains(search, true) || entry.packageName.contains(search, true))
         }.sortedWith(
-            compareByDescending<AppFilterEntry> { it.packageName in selectedUserPkgs }
-                .thenBy { it.label.lowercase() }
+            compareBy<AppFilterEntry> { it.isSystem }.thenBy { it.label.lowercase() }
         )
     }
 
@@ -1187,7 +1189,7 @@ fun InspectScreen(
                     search.isBlank() || it.payload.contains(search, true) || it.proxy.contains(search, true) || it.type.contains(search, true)
                 }.take(300)
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp), contentPadding = PaddingValues(bottom = extraBottom)) {
-                    items(list) { r ->
+                    itemsIndexed(list, key = { idx, r -> "$idx:${r.type}:${r.payload}:${r.proxy}" }) { _, r ->
                         Surface(shape = SleepyShapes.medium, color = MaterialTheme.colorScheme.surfaceContainer) {
                             Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                                 Text("${r.type}: ${r.payload}", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -1201,7 +1203,7 @@ fun InspectScreen(
             else -> {
                 val list = logs.filter { search.isBlank() || it.contains(search, true) }
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp), contentPadding = PaddingValues(bottom = extraBottom)) {
-                    items(list) { line ->
+                    itemsIndexed(list, key = { idx, line -> "$idx:$line" }) { _, line ->
                         Text(line, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
