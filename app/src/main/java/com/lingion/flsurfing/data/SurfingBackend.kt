@@ -192,51 +192,9 @@ object SurfingBackend {
     }
 
     suspend fun fetchProxies(): Pair<List<ProxyGroup>, Map<String, ProxyNode>> = withContext(Dispatchers.IO) {
-        val raw = runCatching { httpGet("$API_BASE/proxies") }.getOrNull() ?: return@withContext emptyList<ProxyGroup>() to emptyMap()
-        val proxiesObj = JSONObject(raw).optJSONObject("proxies") ?: return@withContext emptyList<ProxyGroup>() to emptyMap()
-
-        val groups = mutableListOf<ProxyGroup>()
-        val nodeMap = mutableMapOf<String, ProxyNode>()
-
-        val keys = proxiesObj.keys()
-        while (keys.hasNext()) {
-            val name = keys.next()
-            val item = proxiesObj.optJSONObject(name) ?: continue
-            val type = item.optString("type")
-            val history = item.optJSONArray("history")
-            val lastDelay = if (history != null && history.length() > 0) {
-                history.getJSONObject(history.length() - 1).optInt("delay", 0)
-            } else null
-
-            nodeMap[name] = ProxyNode(name = name, type = type, delayMs = lastDelay)
-
-            if (type in listOf("Selector", "URLTest", "Fallback", "LoadBalance") && name != "GLOBAL") {
-                val allArr = item.optJSONArray("all")
-                val allList = buildList {
-                    if (allArr != null) {
-                        for (i in 0 until allArr.length()) {
-                            add(allArr.getString(i))
-                        }
-                    }
-                }
-                groups.add(
-                    ProxyGroup(
-                        name = name,
-                        type = type,
-                        now = item.optString("now"),
-                        all = allList
-                    )
-                )
-            }
-        }
-
-        val priority = listOf("节点选择", "自动选择", "故障转移", "漏网之鱼", "Google", "YouTube", "GPT", "Gemini", "Claude", "Telegram", "GitHub", "FCM", "Apple", "微软")
-        val sorted = groups.sortedWith(compareBy<ProxyGroup> { g ->
-            val idx = priority.indexOf(g.name)
-            if (idx >= 0) idx else 999
-        }.thenBy { it.name })
-
-        sorted to nodeMap
+        val raw = runCatching { httpGet("$API_BASE/proxies") }.getOrNull()
+            ?: return@withContext emptyList<ProxyGroup>() to emptyMap()
+        runCatching { parseProxies(raw) }.getOrDefault(emptyList<ProxyGroup>() to emptyMap())
     }
 
     suspend fun selectProxy(group: String, node: String): Boolean = withContext(Dispatchers.IO) {
@@ -273,43 +231,7 @@ object SurfingBackend {
     }
 
     suspend fun fetchConnections(): ConnectionsSnapshot = withContext(Dispatchers.IO) {
-        runCatching {
-            val obj = JSONObject(httpGet("$API_BASE/connections"))
-            val arr = obj.optJSONArray("connections")
-            val list = buildList {
-                if (arr != null) {
-                    for (i in 0 until arr.length()) {
-                        val c = arr.getJSONObject(i)
-                        val meta = c.optJSONObject("metadata")
-                        val host = meta?.optString("host").takeUnless { it.isNullOrBlank() }
-                            ?: meta?.optString("destinationIP").orEmpty()
-                        val port = meta?.optString("destinationPort").orEmpty()
-                        val chainsArr = c.optJSONArray("chains")
-                        val chains = buildList {
-                            if (chainsArr != null) {
-                                for (j in 0 until chainsArr.length()) add(chainsArr.getString(j))
-                            }
-                        }.reversed().joinToString(" → ")
-                        add(
-                            ConnectionItem(
-                                id = c.optString("id"),
-                                host = if (port.isNotBlank()) "$host:$port" else host,
-                                network = meta?.optString("network")?.uppercase().orEmpty(),
-                                rule = c.optString("rule"),
-                                chains = chains,
-                                uploadBytes = c.optLong("upload"),
-                                downloadBytes = c.optLong("download")
-                            )
-                        )
-                    }
-                }
-            }
-            ConnectionsSnapshot(
-                uploadTotal = obj.optLong("uploadTotal"),
-                downloadTotal = obj.optLong("downloadTotal"),
-                connections = list
-            )
-        }.getOrDefault(ConnectionsSnapshot())
+        runCatching { parseConnections(httpGet("$API_BASE/connections")) }.getOrDefault(ConnectionsSnapshot())
     }
 
     suspend fun closeConnection(id: String): Boolean = withContext(Dispatchers.IO) {
@@ -327,21 +249,7 @@ object SurfingBackend {
     }
 
     suspend fun fetchRules(): List<RuleItem> = withContext(Dispatchers.IO) {
-        runCatching {
-            val arr = JSONObject(httpGet("$API_BASE/rules")).optJSONArray("rules") ?: return@runCatching emptyList()
-            buildList {
-                for (i in 0 until arr.length()) {
-                    val o = arr.getJSONObject(i)
-                    add(
-                        RuleItem(
-                            type = o.optString("type"),
-                            payload = o.optString("payload"),
-                            proxy = o.optString("proxy")
-                        )
-                    )
-                }
-            }
-        }.getOrDefault(emptyList())
+        runCatching { parseRules(httpGet("$API_BASE/rules")) }.getOrDefault(emptyList())
     }
 
     suspend fun fetchLogs(): List<String> {
@@ -382,12 +290,7 @@ object SurfingBackend {
 
     suspend fun loadAppFilter(context: Context): Pair<BoxConfigState, List<AppFilterEntry>> = withContext(Dispatchers.IO) {
         val (_, cfgText) = runRoot("cat $BOX_CONFIG")
-        fun prop(key: String, def: String) = Regex("""$key="([^"]*)"""").find(cfgText)?.groupValues?.get(1) ?: def
-
-        val listMatch = Regex("""user_packages_list=\(([^)]*)\)""").find(cfgText)
-        val rawEntries = if (listMatch != null) {
-            Regex(""""([^"]+)"""").findAll(listMatch.groupValues[1]).map { it.groupValues[1] }.toList()
-        } else emptyList()
+        val rawEntries = parseUserPackagesList(cfgText)
 
         val pm = context.packageManager
         val installed = pm.getInstalledApplications(PackageManager.GET_META_DATA)
@@ -429,14 +332,14 @@ object SurfingBackend {
             .sortedWith(compareBy<AppFilterEntry> { !it.isBypassed }.thenBy { it.isSystem }.thenBy { it.label.lowercase() })
 
         BoxConfigState(
-            proxyMode = prop("proxy_mode", "blacklist"),
-            proxyMethod = prop("proxy_method", "TPROXY"),
-            enableCellular = prop("enable_cellular_proxy", "true") == "true",
-            enableWifi = prop("enable_wifi_proxy", "true") == "true",
-            enableSsidFilter = prop("enable_ssid_filter", "false") == "true",
-            wifiListMode = prop("use_wifi_list_mode", "blacklist"),
-            blacklistSsids = prop("blacklist_wifi_ssids", ""),
-            whitelistSsids = prop("whitelist_wifi_ssids", ""),
+            proxyMode = parseBoxProp(cfgText, "proxy_mode", "blacklist"),
+            proxyMethod = parseBoxProp(cfgText, "proxy_method", "TPROXY"),
+            enableCellular = parseBoxProp(cfgText, "enable_cellular_proxy", "true") == "true",
+            enableWifi = parseBoxProp(cfgText, "enable_wifi_proxy", "true") == "true",
+            enableSsidFilter = parseBoxProp(cfgText, "enable_ssid_filter", "false") == "true",
+            wifiListMode = parseBoxProp(cfgText, "use_wifi_list_mode", "blacklist"),
+            blacklistSsids = parseBoxProp(cfgText, "blacklist_wifi_ssids", ""),
+            whitelistSsids = parseBoxProp(cfgText, "whitelist_wifi_ssids", ""),
             bypassCountTotal = rawEntries.size,
             rawEntries = rawEntries,
             bypassedUserPackages = bypassedUserPackages,

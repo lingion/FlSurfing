@@ -29,6 +29,13 @@ android {
     buildFeatures {
         compose = true
     }
+
+    testOptions {
+        unitTests {
+            // org.json 在 JVM 单测中使用真实实现而非 android.jar 桩
+            isReturnDefaultValues = true
+        }
+    }
 }
 
 dependencies {
@@ -44,4 +51,8 @@ dependencies {
     implementation(libs.lifecycle.runtime)
     implementation(libs.lifecycle.viewmodel.compose)
     implementation(libs.coroutines.android)
+
+    testImplementation(libs.junit)
+    testImplementation(libs.json)
+    testImplementation(libs.coroutines.test)
 }
