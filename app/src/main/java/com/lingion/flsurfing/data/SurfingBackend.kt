@@ -18,6 +18,9 @@ import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.URL
 import java.net.URLEncoder
+import com.lingion.flsurfing.util.awkVValue
+import com.lingion.flsurfing.util.shellConfigEscape
+import com.lingion.flsurfing.util.shellQuote
 
 data class ProxyNode(
     val name: String,
@@ -353,10 +356,13 @@ object SurfingBackend {
         proxyMode: String
     ): Pair<Boolean, Int> = withContext(Dispatchers.IO) {
         val merged = (selectedUserPackages.sorted().map { "0:$it" } + preservedSystemAndDual).distinct()
-        val formatted = merged.joinToString(" ") { "\"$it\"" }
-        val escaped = formatted.replace("\\", "\\\\").replace("\"", "\\\"").replace("$", "\\$")
+        // box.config 会被 shell source, 值内 $ ` " \ 必须转义, 否则 source 时被展开或截断
+        val formatted = merged.joinToString(" ") { "\"${shellConfigEscape(it)}\"" }
+        // ul 走 awk -v 赋值, 反斜杠先加倍, awk 解释转义后还原为 shellConfigEscape 的结果
+        val listArg = shellQuote(awkVValue(formatted))
+        val modeArg = shellQuote(proxyMode)
         val cmd = """
-            awk -v pm="$proxyMode" '/^proxy_mode=/{print "proxy_mode=\"" pm "\""; next} /^user_packages_list=\(/{print "user_packages_list=($escaped)"; next} {print}' $BOX_CONFIG > /data/local/tmp/box.config.tmp && \
+            awk -v pm=$modeArg '/^proxy_mode=/{print "proxy_mode=\"" pm "\""; next} /^user_packages_list=\(/{print "user_packages_list=(" ul ")"; next} {print}' ul=$listArg $BOX_CONFIG > /data/local/tmp/box.config.tmp && \
             cp /data/local/tmp/box.config.tmp $BOX_CONFIG && \
             chown root:net_admin $BOX_CONFIG && \
             chmod 755 $BOX_CONFIG && \
@@ -376,10 +382,19 @@ object SurfingBackend {
         blacklistSsids: String,
         whitelistSsids: String
     ): Boolean = withContext(Dispatchers.IO) {
-        val bl = blacklistSsids.replace("\"", "")
-        val wl = whitelistSsids.replace("\"", "")
+        // 写入文件的双引号值须先 shellConfigEscape($ ` \ 转义), 再经 awkVValue 加倍反斜杠
+        // 抵消 awk -v 的转义解释, 最后 shellQuote 单引号传参防外层 shell 展开
+        val bl = awkVValue(shellConfigEscape(blacklistSsids.replace("\"", "")))
+        val wl = awkVValue(shellConfigEscape(whitelistSsids.replace("\"", "")))
+        val pmArg = shellQuote(awkVValue(proxyMethod))
+        val ecArg = shellQuote(enableCellular.toString())
+        val ewArg = shellQuote(enableWifi.toString())
+        val esArg = shellQuote(enableSsidFilter.toString())
+        val wmArg = shellQuote(awkVValue(wifiListMode))
+        val blArg = shellQuote(bl)
+        val wlArg = shellQuote(wl)
         val cmd = """
-            awk -v pm="$proxyMethod" -v ec="$enableCellular" -v ew="$enableWifi" -v es="$enableSsidFilter" -v wm="$wifiListMode" -v bl="$bl" -v wl="$wl" '
+            awk -v pm=$pmArg -v ec=$ecArg -v ew=$ewArg -v es=$esArg -v wm=$wmArg -v bl=$blArg -v wl=$wlArg '
             /^proxy_method=/{print "proxy_method=\"" pm "\""; next}
             /^enable_cellular_proxy=/{print "enable_cellular_proxy=\"" ec "\""; next}
             /^enable_wifi_proxy=/{print "enable_wifi_proxy=\"" ew "\""; next}
@@ -439,14 +454,17 @@ object SurfingBackend {
         if (!url.startsWith("http://") && !url.startsWith("https://")) {
             return@withContext false to "请输入有效的 http/https 订阅链接"
         }
+        // 订阅 URL 常含 $ & 等字符, 必须单引号传参防 shell 展开;
+        // 订阅文件在拉取并校验成功后才写入, 失败时保持旧 URL 不被覆盖
+        val urlArg = shellQuote(url)
         val cmd = """
             mkdir -p $CLASH_DIR/proxies && \
-            printf '%s\n' "$url" > $SUB_FILE && \
-            curl -fsSL --connect-timeout 15 -A "FlClash/v0.9.5 clash-verge Platform/android" "$url" -o /data/local/tmp/sub_new.yaml && \
+            curl -fsSL --connect-timeout 15 -A "FlClash/v0.9.5 clash-verge Platform/android" $urlArg -o /data/local/tmp/sub_new.yaml && \
             $CLASH_BIN -t -d $CLASH_DIR -f /data/local/tmp/sub_new.yaml && \
             cp $CONFIG_YAML $CONFIG_YAML.bak_sub && \
             cp /data/local/tmp/sub_new.yaml $CONFIG_YAML && \
             chown root:net_admin $CONFIG_YAML && chmod 644 $CONFIG_YAML && \
+            printf '%s\n' $urlArg > $SUB_FILE && \
             rm -f /data/local/tmp/sub_new.yaml
         """.trimIndent()
         val (code, out) = runRoot(cmd)
