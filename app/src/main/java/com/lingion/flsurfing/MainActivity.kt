@@ -377,10 +377,10 @@ fun FlSurfingApp() {
                                     snackbarHostState.showSnackbar(msg)
                                 }
                             },
-                            onSaveOverrides = { enhMode, interval ->
+                            onSaveOverrides = { enhMode, interval, ipv6, rejectQuic ->
                                 scope.launch {
                                     isBusy = true
-                                    val (_, msg) = SurfingBackend.applyConfigOverrides(enhMode, interval)
+                                    val (_, msg) = SurfingBackend.applyConfigOverrides(enhMode, interval, ipv6, rejectQuic)
                                     refreshCore()
                                     refreshConfigScreen()
                                     isBusy = false
@@ -1219,12 +1219,14 @@ fun ConfigNetworkScreen(
     initialSubUrl: String,
     isBusy: Boolean,
     onUpdateSub: (String) -> Unit,
-    onSaveOverrides: (String, Int) -> Unit,
+    onSaveOverrides: (String, Int, Boolean, Boolean) -> Unit,
     onSaveNetwork: (String, Boolean, Boolean, Boolean, String, String, String) -> Unit
 ) {
     var subUrl by remember(initialSubUrl) { mutableStateOf(initialSubUrl) }
     var enhancedMode by remember(overrideState) { mutableStateOf(overrideState.enhancedMode) }
     var intervalSec by remember(overrideState) { mutableStateOf(overrideState.intervalSec) }
+    var ipv6 by remember(overrideState) { mutableStateOf(overrideState.ipv6) }
+    var rejectQuic by remember(overrideState) { mutableStateOf(overrideState.rejectQuic) }
 
     var proxyMethod by remember(boxState) { mutableStateOf(boxState.proxyMethod) }
     var enableCell by remember(boxState) { mutableStateOf(boxState.enableCellular) }
@@ -1287,8 +1289,11 @@ fun ConfigNetworkScreen(
                 onSelect = { intervalSec = intervals[it] }
             ) {
                 Spacer(Modifier.height(8.dp))
+                SettingToggleRow("IPv6 解析", ipv6, { ipv6 = it })
+                SettingToggleRow("拦截 QUIC (UDP 443)", rejectQuic, { rejectQuic = it })
+                Spacer(Modifier.height(8.dp))
                 FilledTonalButton(
-                    onClick = { onSaveOverrides(enhancedMode, intervalSec) },
+                    onClick = { onSaveOverrides(enhancedMode, intervalSec, ipv6, rejectQuic) },
                     enabled = !isBusy,
                     shape = SleepyTheme.Buttons.shape,
                     modifier = Modifier.fillMaxWidth().height(SleepyTheme.Buttons.regularHeight)

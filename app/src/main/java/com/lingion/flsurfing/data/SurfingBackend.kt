@@ -426,11 +426,20 @@ object SurfingBackend {
 
     suspend fun applyConfigOverrides(
         enhancedMode: String,
-        intervalSec: Int
+        intervalSec: Int,
+        ipv6: Boolean,
+        rejectQuic: Boolean
     ): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        // 变换在 Kotlin 侧完成(可单测), 设备端只做 备份→写入→clash -t 校验→落盘
+        val (catCode, yaml) = runRoot("cat $CONFIG_YAML")
+        if (catCode != 0 || yaml.isBlank()) {
+            return@withContext false to "读取 config.yaml 失败"
+        }
+        val transformed = applyOverridesToYaml(yaml, enhancedMode, intervalSec, ipv6, rejectQuic)
+        val b64 = android.util.Base64.encodeToString(transformed.toByteArray(), android.util.Base64.NO_WRAP)
         val cmd = """
             cp $CONFIG_YAML /data/local/tmp/cfg.bak && \
-            sed -E "s/enhanced-mode: .*/enhanced-mode: $enhancedMode/; s/interval: [0-9]+/interval: $intervalSec/" $CONFIG_YAML > /data/local/tmp/cfg.new && \
+            echo ${shellQuote(b64)} | base64 -d > /data/local/tmp/cfg.new && \
             $CLASH_BIN -t -d $CLASH_DIR -f /data/local/tmp/cfg.new && \
             cp /data/local/tmp/cfg.new $CONFIG_YAML && \
             chown root:net_admin $CONFIG_YAML && chmod 644 $CONFIG_YAML && \
