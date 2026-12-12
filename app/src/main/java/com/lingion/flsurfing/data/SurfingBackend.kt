@@ -452,8 +452,9 @@ object SurfingBackend {
     }
 
     suspend fun loadSubscriptionUrl(): String = withContext(Dispatchers.IO) {
-        val (_, out) = runRoot("cat $SUB_FILE 2>/dev/null | head -n 1")
-        out.trim()
+        // 旧实现丢弃退出码直接回显输出: 无 root 设备上 su 的错误文本会被当成订阅 URL 填进输入框
+        val (code, out) = runRoot("cat $SUB_FILE 2>/dev/null | head -n 1")
+        parseSubscriptionUrl(code, out)
     }
 
     suspend fun updateSubscription(url: String): Pair<Boolean, String> = withContext(Dispatchers.IO) {
