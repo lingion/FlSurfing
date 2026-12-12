@@ -17,6 +17,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -44,6 +45,8 @@ import com.lingion.flsurfing.ui.theme.FlSurfingTheme
 import com.lingion.flsurfing.ui.theme.SleepyShapes
 import com.lingion.flsurfing.ui.theme.SleepyTheme
 import com.lingion.flsurfing.ui.theme.noRippleClickable
+import com.lingion.flsurfing.util.formatBytes
+import com.lingion.flsurfing.util.isLikelyDomesticApp
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -374,10 +377,10 @@ fun FlSurfingApp() {
                                     snackbarHostState.showSnackbar(msg)
                                 }
                             },
-                            onSaveOverrides = { enhMode, interval ->
+                            onSaveOverrides = { enhMode, interval, ipv6, rejectQuic ->
                                 scope.launch {
                                     isBusy = true
-                                    val (_, msg) = SurfingBackend.applyConfigOverrides(enhMode, interval)
+                                    val (_, msg) = SurfingBackend.applyConfigOverrides(enhMode, interval, ipv6, rejectQuic)
                                     refreshCore()
                                     refreshConfigScreen()
                                     isBusy = false
@@ -988,13 +991,14 @@ fun AppFilterScreen(
     var mode by remember(proxyMode) { mutableStateOf(proxyMode) }
     val extraBottom = LocalNavExtraBottomPadding.current
 
-    val filtered = remember(apps, search, showSystem, selectedUserPkgs) {
+    // 勾选状态不进过滤/排序键: 旧实现每次拨动开关都按选中态重排整个列表,
+    // 条目在手指下跳走极易误触; 选中态只影响行内高亮, 顺序保持稳定
+    val filtered = remember(apps, search, showSystem) {
         apps.filter { entry ->
             (showSystem || !entry.isSystem) &&
                 (search.isBlank() || entry.label.contains(search, true) || entry.packageName.contains(search, true))
         }.sortedWith(
-            compareByDescending<AppFilterEntry> { it.packageName in selectedUserPkgs }
-                .thenBy { it.label.lowercase() }
+            compareBy<AppFilterEntry> { it.isSystem }.thenBy { it.label.lowercase() }
         )
     }
 
@@ -1185,7 +1189,7 @@ fun InspectScreen(
                     search.isBlank() || it.payload.contains(search, true) || it.proxy.contains(search, true) || it.type.contains(search, true)
                 }.take(300)
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp), contentPadding = PaddingValues(bottom = extraBottom)) {
-                    items(list) { r ->
+                    itemsIndexed(list, key = { idx, r -> "$idx:${r.type}:${r.payload}:${r.proxy}" }) { _, r ->
                         Surface(shape = SleepyShapes.medium, color = MaterialTheme.colorScheme.surfaceContainer) {
                             Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                                 Text("${r.type}: ${r.payload}", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -1199,7 +1203,7 @@ fun InspectScreen(
             else -> {
                 val list = logs.filter { search.isBlank() || it.contains(search, true) }
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp), contentPadding = PaddingValues(bottom = extraBottom)) {
-                    items(list) { line ->
+                    itemsIndexed(list, key = { idx, line -> "$idx:$line" }) { _, line ->
                         Text(line, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
@@ -1215,12 +1219,14 @@ fun ConfigNetworkScreen(
     initialSubUrl: String,
     isBusy: Boolean,
     onUpdateSub: (String) -> Unit,
-    onSaveOverrides: (String, Int) -> Unit,
+    onSaveOverrides: (String, Int, Boolean, Boolean) -> Unit,
     onSaveNetwork: (String, Boolean, Boolean, Boolean, String, String, String) -> Unit
 ) {
     var subUrl by remember(initialSubUrl) { mutableStateOf(initialSubUrl) }
     var enhancedMode by remember(overrideState) { mutableStateOf(overrideState.enhancedMode) }
     var intervalSec by remember(overrideState) { mutableStateOf(overrideState.intervalSec) }
+    var ipv6 by remember(overrideState) { mutableStateOf(overrideState.ipv6) }
+    var rejectQuic by remember(overrideState) { mutableStateOf(overrideState.rejectQuic) }
 
     var proxyMethod by remember(boxState) { mutableStateOf(boxState.proxyMethod) }
     var enableCell by remember(boxState) { mutableStateOf(boxState.enableCellular) }
@@ -1283,8 +1289,11 @@ fun ConfigNetworkScreen(
                 onSelect = { intervalSec = intervals[it] }
             ) {
                 Spacer(Modifier.height(8.dp))
+                SettingToggleRow("IPv6 解析", ipv6, { ipv6 = it })
+                SettingToggleRow("拦截 QUIC (UDP 443)", rejectQuic, { rejectQuic = it })
+                Spacer(Modifier.height(8.dp))
                 FilledTonalButton(
-                    onClick = { onSaveOverrides(enhancedMode, intervalSec) },
+                    onClick = { onSaveOverrides(enhancedMode, intervalSec, ipv6, rejectQuic) },
                     enabled = !isBusy,
                     shape = SleepyTheme.Buttons.shape,
                     modifier = Modifier.fillMaxWidth().height(SleepyTheme.Buttons.regularHeight)
@@ -1350,25 +1359,3 @@ fun ConfigNetworkScreen(
     }
 }
 
-fun formatBytes(bytes: Long): String {
-    if (bytes < 1024) return "${bytes}B"
-    val kb = bytes / 1024.0
-    if (kb < 1024) return String.format("%.1fKB", kb)
-    val mb = kb / 1024.0
-    if (mb < 1024) return String.format("%.1fMB", mb)
-    return String.format("%.2fGB", mb / 1024.0)
-}
-
-fun isLikelyDomesticApp(pkg: String): Boolean {
-    val prefixes = listOf(
-        "com.tencent.", "com.ss.android.", "com.alibaba.", "com.taobao.",
-        "com.tmall.", "com.eg.android.AlipayGphone", "com.jingdong.", "com.jd.",
-        "com.xunmeng.pinduoduo", "com.baidu.", "com.sina.", "com.netease.",
-        "tv.danmaku.", "com.xingin.xhs", "com.zhihu.", "com.autonavi.",
-        "com.sankuai.", "me.ele", "com.didiglobal.", "com.ctrip.",
-        "com.smile.gifmaker", "com.kuaishou.", "com.dragon.read",
-        "com.unionpay", "com.icbc", "com.chinamworld.", "com.cmbchina.",
-        "com.ccb.", "cn.gov.", "com.mihoyo.", "com.hypergryph."
-    )
-    return prefixes.any { pkg.startsWith(it) }
-}

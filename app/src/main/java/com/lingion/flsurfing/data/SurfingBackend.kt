@@ -18,6 +18,9 @@ import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.URL
 import java.net.URLEncoder
+import com.lingion.flsurfing.util.awkVValue
+import com.lingion.flsurfing.util.shellConfigEscape
+import com.lingion.flsurfing.util.shellQuote
 
 data class ProxyNode(
     val name: String,
@@ -192,51 +195,9 @@ object SurfingBackend {
     }
 
     suspend fun fetchProxies(): Pair<List<ProxyGroup>, Map<String, ProxyNode>> = withContext(Dispatchers.IO) {
-        val raw = runCatching { httpGet("$API_BASE/proxies") }.getOrNull() ?: return@withContext emptyList<ProxyGroup>() to emptyMap()
-        val proxiesObj = JSONObject(raw).optJSONObject("proxies") ?: return@withContext emptyList<ProxyGroup>() to emptyMap()
-
-        val groups = mutableListOf<ProxyGroup>()
-        val nodeMap = mutableMapOf<String, ProxyNode>()
-
-        val keys = proxiesObj.keys()
-        while (keys.hasNext()) {
-            val name = keys.next()
-            val item = proxiesObj.optJSONObject(name) ?: continue
-            val type = item.optString("type")
-            val history = item.optJSONArray("history")
-            val lastDelay = if (history != null && history.length() > 0) {
-                history.getJSONObject(history.length() - 1).optInt("delay", 0)
-            } else null
-
-            nodeMap[name] = ProxyNode(name = name, type = type, delayMs = lastDelay)
-
-            if (type in listOf("Selector", "URLTest", "Fallback", "LoadBalance") && name != "GLOBAL") {
-                val allArr = item.optJSONArray("all")
-                val allList = buildList {
-                    if (allArr != null) {
-                        for (i in 0 until allArr.length()) {
-                            add(allArr.getString(i))
-                        }
-                    }
-                }
-                groups.add(
-                    ProxyGroup(
-                        name = name,
-                        type = type,
-                        now = item.optString("now"),
-                        all = allList
-                    )
-                )
-            }
-        }
-
-        val priority = listOf("节点选择", "自动选择", "故障转移", "漏网之鱼", "Google", "YouTube", "GPT", "Gemini", "Claude", "Telegram", "GitHub", "FCM", "Apple", "微软")
-        val sorted = groups.sortedWith(compareBy<ProxyGroup> { g ->
-            val idx = priority.indexOf(g.name)
-            if (idx >= 0) idx else 999
-        }.thenBy { it.name })
-
-        sorted to nodeMap
+        val raw = runCatching { httpGet("$API_BASE/proxies") }.getOrNull()
+            ?: return@withContext emptyList<ProxyGroup>() to emptyMap()
+        runCatching { parseProxies(raw) }.getOrDefault(emptyList<ProxyGroup>() to emptyMap())
     }
 
     suspend fun selectProxy(group: String, node: String): Boolean = withContext(Dispatchers.IO) {
@@ -251,8 +212,8 @@ object SurfingBackend {
         runCatching {
             val encName = URLEncoder.encode(name, "UTF-8").replace("+", "%20")
             val encUrl = URLEncoder.encode(TEST_URL, "UTF-8")
-            val res = httpGet("$API_BASE/proxies/$encName/delay?timeout=5000&url=$encUrl")
-            JSONObject(res).optInt("delay", -1)
+            val res = httpGet("$API_BASE/proxies/$encName/delay?timeout=5000&url=$encUrl", readTimeoutMs = 8000)
+            parseDelay(res)
         }.getOrNull()
     }
 
@@ -261,55 +222,12 @@ object SurfingBackend {
             val encGroup = URLEncoder.encode(group, "UTF-8").replace("+", "%20")
             val encUrl = URLEncoder.encode(TEST_URL, "UTF-8")
             val res = httpGet("$API_BASE/group/$encGroup/delay?timeout=5000&url=$encUrl", readTimeoutMs = 8000)
-            val obj = JSONObject(res)
-            buildMap {
-                val keys = obj.keys()
-                while (keys.hasNext()) {
-                    val k = keys.next()
-                    put(k, obj.optInt(k, -1))
-                }
-            }
+            parseGroupDelay(res)
         }.getOrDefault(emptyMap())
     }
 
     suspend fun fetchConnections(): ConnectionsSnapshot = withContext(Dispatchers.IO) {
-        runCatching {
-            val obj = JSONObject(httpGet("$API_BASE/connections"))
-            val arr = obj.optJSONArray("connections")
-            val list = buildList {
-                if (arr != null) {
-                    for (i in 0 until arr.length()) {
-                        val c = arr.getJSONObject(i)
-                        val meta = c.optJSONObject("metadata")
-                        val host = meta?.optString("host").takeUnless { it.isNullOrBlank() }
-                            ?: meta?.optString("destinationIP").orEmpty()
-                        val port = meta?.optString("destinationPort").orEmpty()
-                        val chainsArr = c.optJSONArray("chains")
-                        val chains = buildList {
-                            if (chainsArr != null) {
-                                for (j in 0 until chainsArr.length()) add(chainsArr.getString(j))
-                            }
-                        }.reversed().joinToString(" → ")
-                        add(
-                            ConnectionItem(
-                                id = c.optString("id"),
-                                host = if (port.isNotBlank()) "$host:$port" else host,
-                                network = meta?.optString("network")?.uppercase().orEmpty(),
-                                rule = c.optString("rule"),
-                                chains = chains,
-                                uploadBytes = c.optLong("upload"),
-                                downloadBytes = c.optLong("download")
-                            )
-                        )
-                    }
-                }
-            }
-            ConnectionsSnapshot(
-                uploadTotal = obj.optLong("uploadTotal"),
-                downloadTotal = obj.optLong("downloadTotal"),
-                connections = list
-            )
-        }.getOrDefault(ConnectionsSnapshot())
+        runCatching { parseConnections(httpGet("$API_BASE/connections")) }.getOrDefault(ConnectionsSnapshot())
     }
 
     suspend fun closeConnection(id: String): Boolean = withContext(Dispatchers.IO) {
@@ -327,21 +245,7 @@ object SurfingBackend {
     }
 
     suspend fun fetchRules(): List<RuleItem> = withContext(Dispatchers.IO) {
-        runCatching {
-            val arr = JSONObject(httpGet("$API_BASE/rules")).optJSONArray("rules") ?: return@runCatching emptyList()
-            buildList {
-                for (i in 0 until arr.length()) {
-                    val o = arr.getJSONObject(i)
-                    add(
-                        RuleItem(
-                            type = o.optString("type"),
-                            payload = o.optString("payload"),
-                            proxy = o.optString("proxy")
-                        )
-                    )
-                }
-            }
-        }.getOrDefault(emptyList())
+        runCatching { parseRules(httpGet("$API_BASE/rules")) }.getOrDefault(emptyList())
     }
 
     suspend fun fetchLogs(): List<String> {
@@ -382,12 +286,7 @@ object SurfingBackend {
 
     suspend fun loadAppFilter(context: Context): Pair<BoxConfigState, List<AppFilterEntry>> = withContext(Dispatchers.IO) {
         val (_, cfgText) = runRoot("cat $BOX_CONFIG")
-        fun prop(key: String, def: String) = Regex("""$key="([^"]*)"""").find(cfgText)?.groupValues?.get(1) ?: def
-
-        val listMatch = Regex("""user_packages_list=\(([^)]*)\)""").find(cfgText)
-        val rawEntries = if (listMatch != null) {
-            Regex(""""([^"]+)"""").findAll(listMatch.groupValues[1]).map { it.groupValues[1] }.toList()
-        } else emptyList()
+        val rawEntries = parseUserPackagesList(cfgText)
 
         val pm = context.packageManager
         val installed = pm.getInstalledApplications(PackageManager.GET_META_DATA)
@@ -429,14 +328,14 @@ object SurfingBackend {
             .sortedWith(compareBy<AppFilterEntry> { !it.isBypassed }.thenBy { it.isSystem }.thenBy { it.label.lowercase() })
 
         BoxConfigState(
-            proxyMode = prop("proxy_mode", "blacklist"),
-            proxyMethod = prop("proxy_method", "TPROXY"),
-            enableCellular = prop("enable_cellular_proxy", "true") == "true",
-            enableWifi = prop("enable_wifi_proxy", "true") == "true",
-            enableSsidFilter = prop("enable_ssid_filter", "false") == "true",
-            wifiListMode = prop("use_wifi_list_mode", "blacklist"),
-            blacklistSsids = prop("blacklist_wifi_ssids", ""),
-            whitelistSsids = prop("whitelist_wifi_ssids", ""),
+            proxyMode = parseBoxProp(cfgText, "proxy_mode", "blacklist"),
+            proxyMethod = parseBoxProp(cfgText, "proxy_method", "TPROXY"),
+            enableCellular = parseBoxProp(cfgText, "enable_cellular_proxy", "true") == "true",
+            enableWifi = parseBoxProp(cfgText, "enable_wifi_proxy", "true") == "true",
+            enableSsidFilter = parseBoxProp(cfgText, "enable_ssid_filter", "false") == "true",
+            wifiListMode = parseBoxProp(cfgText, "use_wifi_list_mode", "blacklist"),
+            blacklistSsids = parseBoxProp(cfgText, "blacklist_wifi_ssids", ""),
+            whitelistSsids = parseBoxProp(cfgText, "whitelist_wifi_ssids", ""),
             bypassCountTotal = rawEntries.size,
             rawEntries = rawEntries,
             bypassedUserPackages = bypassedUserPackages,
@@ -450,10 +349,13 @@ object SurfingBackend {
         proxyMode: String
     ): Pair<Boolean, Int> = withContext(Dispatchers.IO) {
         val merged = (selectedUserPackages.sorted().map { "0:$it" } + preservedSystemAndDual).distinct()
-        val formatted = merged.joinToString(" ") { "\"$it\"" }
-        val escaped = formatted.replace("\\", "\\\\").replace("\"", "\\\"").replace("$", "\\$")
+        // box.config 会被 shell source, 值内 $ ` " \ 必须转义, 否则 source 时被展开或截断
+        val formatted = merged.joinToString(" ") { "\"${shellConfigEscape(it)}\"" }
+        // ul 走 awk -v 赋值, 反斜杠先加倍, awk 解释转义后还原为 shellConfigEscape 的结果
+        val listArg = shellQuote(awkVValue(formatted))
+        val modeArg = shellQuote(proxyMode)
         val cmd = """
-            awk -v pm="$proxyMode" '/^proxy_mode=/{print "proxy_mode=\"" pm "\""; next} /^user_packages_list=\(/{print "user_packages_list=($escaped)"; next} {print}' $BOX_CONFIG > /data/local/tmp/box.config.tmp && \
+            awk -v pm=$modeArg '/^proxy_mode=/{print "proxy_mode=\"" pm "\""; next} /^user_packages_list=\(/{print "user_packages_list=(" ul ")"; next} {print}' ul=$listArg $BOX_CONFIG > /data/local/tmp/box.config.tmp && \
             cp /data/local/tmp/box.config.tmp $BOX_CONFIG && \
             chown root:net_admin $BOX_CONFIG && \
             chmod 755 $BOX_CONFIG && \
@@ -473,10 +375,19 @@ object SurfingBackend {
         blacklistSsids: String,
         whitelistSsids: String
     ): Boolean = withContext(Dispatchers.IO) {
-        val bl = blacklistSsids.replace("\"", "")
-        val wl = whitelistSsids.replace("\"", "")
+        // 写入文件的双引号值须先 shellConfigEscape($ ` \ 转义), 再经 awkVValue 加倍反斜杠
+        // 抵消 awk -v 的转义解释, 最后 shellQuote 单引号传参防外层 shell 展开
+        val bl = awkVValue(shellConfigEscape(blacklistSsids.replace("\"", "")))
+        val wl = awkVValue(shellConfigEscape(whitelistSsids.replace("\"", "")))
+        val pmArg = shellQuote(awkVValue(proxyMethod))
+        val ecArg = shellQuote(enableCellular.toString())
+        val ewArg = shellQuote(enableWifi.toString())
+        val esArg = shellQuote(enableSsidFilter.toString())
+        val wmArg = shellQuote(awkVValue(wifiListMode))
+        val blArg = shellQuote(bl)
+        val wlArg = shellQuote(wl)
         val cmd = """
-            awk -v pm="$proxyMethod" -v ec="$enableCellular" -v ew="$enableWifi" -v es="$enableSsidFilter" -v wm="$wifiListMode" -v bl="$bl" -v wl="$wl" '
+            awk -v pm=$pmArg -v ec=$ecArg -v ew=$ewArg -v es=$esArg -v wm=$wmArg -v bl=$blArg -v wl=$wlArg '
             /^proxy_method=/{print "proxy_method=\"" pm "\""; next}
             /^enable_cellular_proxy=/{print "enable_cellular_proxy=\"" ec "\""; next}
             /^enable_wifi_proxy=/{print "enable_wifi_proxy=\"" ew "\""; next}
@@ -497,7 +408,11 @@ object SurfingBackend {
     }
 
     suspend fun loadConfigOverrides(): ConfigOverrideState = withContext(Dispatchers.IO) {
-        val (_, head) = runRoot("head -n 120 $CONFIG_YAML; grep -m1 'interval:' $CONFIG_YAML")
+        // 旧实现 head -n 120 截断: 订阅配置节点列表在前时 dns/enhanced-mode 常在 120 行之后,
+        // 会误读成默认值; 改为全文 targeted grep, 各取首个匹配
+        val (_, head) = runRoot(
+            "grep -m1 'enhanced-mode:' $CONFIG_YAML; grep -m1 '^ipv6:' $CONFIG_YAML; grep -m1 'interval:' $CONFIG_YAML"
+        )
         val enhanced = Regex("""enhanced-mode:\s*(\S+)""").find(head)?.groupValues?.get(1) ?: "fake-ip"
         val ipv6 = Regex("""^ipv6:\s*(true|false)""", RegexOption.MULTILINE).find(head)?.groupValues?.get(1) == "true"
         val interval = Regex("""interval:\s*(\d+)""").find(head)?.groupValues?.get(1)?.toIntOrNull() ?: 60
@@ -508,11 +423,20 @@ object SurfingBackend {
 
     suspend fun applyConfigOverrides(
         enhancedMode: String,
-        intervalSec: Int
+        intervalSec: Int,
+        ipv6: Boolean,
+        rejectQuic: Boolean
     ): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        // 变换在 Kotlin 侧完成(可单测), 设备端只做 备份→写入→clash -t 校验→落盘
+        val (catCode, yaml) = runRoot("cat $CONFIG_YAML")
+        if (catCode != 0 || yaml.isBlank()) {
+            return@withContext false to "读取 config.yaml 失败"
+        }
+        val transformed = applyOverridesToYaml(yaml, enhancedMode, intervalSec, ipv6, rejectQuic)
+        val b64 = android.util.Base64.encodeToString(transformed.toByteArray(), android.util.Base64.NO_WRAP)
         val cmd = """
             cp $CONFIG_YAML /data/local/tmp/cfg.bak && \
-            sed -E "s/enhanced-mode: .*/enhanced-mode: $enhancedMode/; s/interval: [0-9]+/interval: $intervalSec/" $CONFIG_YAML > /data/local/tmp/cfg.new && \
+            echo ${shellQuote(b64)} | base64 -d > /data/local/tmp/cfg.new && \
             $CLASH_BIN -t -d $CLASH_DIR -f /data/local/tmp/cfg.new && \
             cp /data/local/tmp/cfg.new $CONFIG_YAML && \
             chown root:net_admin $CONFIG_YAML && chmod 644 $CONFIG_YAML && \
@@ -536,14 +460,17 @@ object SurfingBackend {
         if (!url.startsWith("http://") && !url.startsWith("https://")) {
             return@withContext false to "请输入有效的 http/https 订阅链接"
         }
+        // 订阅 URL 常含 $ & 等字符, 必须单引号传参防 shell 展开;
+        // 订阅文件在拉取并校验成功后才写入, 失败时保持旧 URL 不被覆盖
+        val urlArg = shellQuote(url)
         val cmd = """
             mkdir -p $CLASH_DIR/proxies && \
-            printf '%s\n' "$url" > $SUB_FILE && \
-            curl -fsSL --connect-timeout 15 -A "FlClash/v0.9.5 clash-verge Platform/android" "$url" -o /data/local/tmp/sub_new.yaml && \
+            curl -fsSL --connect-timeout 15 -A "FlClash/v0.9.5 clash-verge Platform/android" $urlArg -o /data/local/tmp/sub_new.yaml && \
             $CLASH_BIN -t -d $CLASH_DIR -f /data/local/tmp/sub_new.yaml && \
             cp $CONFIG_YAML $CONFIG_YAML.bak_sub && \
             cp /data/local/tmp/sub_new.yaml $CONFIG_YAML && \
             chown root:net_admin $CONFIG_YAML && chmod 644 $CONFIG_YAML && \
+            printf '%s\n' $urlArg > $SUB_FILE && \
             rm -f /data/local/tmp/sub_new.yaml
         """.trimIndent()
         val (code, out) = runRoot(cmd)
@@ -562,7 +489,11 @@ object SurfingBackend {
             readTimeout = readTimeoutMs
         }
         try {
-            return conn.inputStream.bufferedReader().readText()
+            // 4xx/5xx 时 inputStream 会抛 IOException, 错误体在 errorStream
+            // (如测速超时的 {"message":"Timeout"}), 需要读出来交给解析层
+            val stream = if (conn.responseCode in 200..299) conn.inputStream
+            else conn.errorStream ?: conn.inputStream
+            return stream.bufferedReader().readText()
         } finally {
             conn.disconnect()
         }

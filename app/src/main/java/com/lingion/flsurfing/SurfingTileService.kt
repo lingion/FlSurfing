@@ -1,6 +1,7 @@
 package com.lingion.flsurfing
 
 import android.graphics.drawable.Icon
+import android.os.Build
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import com.lingion.flsurfing.data.SurfingBackend
@@ -26,7 +27,10 @@ class SurfingTileService : TileService() {
             qsTile?.apply {
                 icon = Icon.createWithResource(this@SurfingTileService, R.drawable.ic_tile)
                 state = Tile.STATE_UNAVAILABLE
-                subtitle = if (running) "正在停止…" else "正在启动…"
+                // Tile.subtitle 是 API 29 才有的方法, minSdk 26 设备上调用会 NoSuchMethodError
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    subtitle = if (running) "正在停止…" else "正在启动…"
+                }
                 updateTile()
             }
             if (running) {
@@ -46,7 +50,9 @@ class SurfingTileService : TileService() {
             icon = Icon.createWithResource(this@SurfingTileService, R.drawable.ic_tile)
             state = if (ver != null) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
             label = "FlSurfing"
-            subtitle = if (ver != null) "运行中" else "已停止"
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                subtitle = if (ver != null) "运行中" else "已停止"
+            }
             updateTile()
         }
     }
